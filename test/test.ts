@@ -62,6 +62,9 @@ import {
   shouldAutoExitOnAgentEnd,
   findLatestAssistantError,
   runningChildrenCount,
+  ctxBgBlockReason,
+  filterBlockedTools,
+  CTX_BG_BLOCK_REASON,
 } from "../pi-extension/subagents/subagent-done.ts";
 import subagentDoneExtension from "../pi-extension/subagents/subagent-done.ts";
 import { __pollForExitTest__ } from "../pi-extension/subagents/tmux.ts";
@@ -2070,6 +2073,112 @@ describe("subagent-done.ts", () => {
         let shutdown2 = false;
         emit("agent_end", { messages: [] }, { shutdown() { shutdown2 = true; } });
         assert.equal(shutdown2, true, "after the reply turn, agent_end should exit");
+      } finally {
+        restore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("ctx_bg guard", () => {
+    function setupToolCallHandler(sessionFile: string | undefined) {
+      const handlers: Array<(event: string, handler: (event: any) => any) => void> = [];
+      const toolCallHandlers: Array<(event: any) => any> = [];
+      const sessionStartHandlers: Array<() => any> = [];
+      let setActiveToolsCalls: string[][] = [];
+      const api = {
+        on(event: string, handler: (event: any) => any) {
+          handlers.push([event, handler] as any);
+          if (event === "tool_call") toolCallHandlers.push(handler);
+          if (event === "session_start") sessionStartHandlers.push(handler);
+        },
+        registerTool() {}, registerCommand() {}, registerMessageRenderer() {},
+        registerShortcut() {}, sendUserMessage() {}, sendMessage() {},
+        getAllTools() { return []; },
+        getActiveTools() { return ["ctx_bg", "ctx_shell", "subagent"]; },
+        setActiveTools(names: string[]) { setActiveToolsCalls.push(names); },
+      } as any;
+      const saved = process.env.PI_SUBAGENT_SESSION;
+      if (sessionFile === undefined) delete process.env.PI_SUBAGENT_SESSION;
+      else process.env.PI_SUBAGENT_SESSION = sessionFile;
+      subagentDoneExtension(api);
+      return {
+        call: (toolName: string) =>
+          toolCallHandlers.map((h) => h({ toolCallId: "c1", toolName })).find((r) => r?.block),
+        start: () => {
+          for (const h of sessionStartHandlers) h(undefined, { ui: { setWidget() {} } });
+          return setActiveToolsCalls;
+        },
+        restore: () => restoreEnvVar("PI_SUBAGENT_SESSION", saved),
+      };
+    }
+
+    it("blocks ctx_bg in a subagent and names the replacement", () => {
+      const dir = createTestDir();
+      const { call, restore } = setupToolCallHandler(join(dir, "s.jsonl"));
+      try {
+        const result = call("ctx_bg");
+        assert.equal(result?.block, true);
+        assert.equal(result?.reason, CTX_BG_BLOCK_REASON);
+        assert.match(result.reason, /foreground with a long timeout/);
+        assert.match(result.reason, /spawn a worker subagent/);
+      } finally {
+        restore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("leaves ctx_bg alone without PI_SUBAGENT_SESSION, and leaves other tools alone", () => {
+      const dir = createTestDir();
+      const { call, restore } = setupToolCallHandler(undefined);
+      try {
+        assert.equal(call("ctx_bg"), undefined);
+      } finally {
+        restore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const sub = setupToolCallHandler(join(dir, "s2.jsonl"));
+      try {
+        assert.equal(sub.call("ctx_shell"), undefined);
+        assert.equal(sub.call("subagent"), undefined);
+      } finally {
+        sub.restore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("ctxBgBlockReason returns undefined for every other tool", () => {
+      assert.equal(ctxBgBlockReason("ctx_shell", true), undefined);
+      assert.equal(ctxBgBlockReason("ctx_bg", false), undefined);
+    });
+
+    it("filterBlockedTools removes ctx_bg only in a subagent", () => {
+      assert.deepEqual(
+        filterBlockedTools(["ctx_bg", "ctx_shell"], true),
+        ["ctx_shell"],
+      );
+      assert.deepEqual(
+        filterBlockedTools(["ctx_bg", "ctx_shell"], false),
+        ["ctx_bg", "ctx_shell"],
+      );
+    });
+
+    it("session_start deactivates ctx_bg in a subagent", () => {
+      const dir = createTestDir();
+      const { start, restore } = setupToolCallHandler(join(dir, "s3.jsonl"));
+      try {
+        assert.deepEqual(start(), [["ctx_shell", "subagent"]]);
+      } finally {
+        restore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("session_start leaves the tool set alone without PI_SUBAGENT_SESSION", () => {
+      const dir = createTestDir();
+      const { start, restore } = setupToolCallHandler(undefined);
+      try {
+        assert.deepEqual(start(), []);
       } finally {
         restore();
         rmSync(dir, { recursive: true, force: true });

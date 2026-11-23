@@ -103,6 +103,39 @@ export function findLatestAssistantError(
   return null;
 }
 
+/**
+ * Tools a subagent session must not use. Each entry is removed from the
+ * declared tool set at session start and refused again at call time, so a
+ * later re-activation cannot slip through.
+ *
+ * `ctx_bg` ends the turn at once. In a subagent a turn end means `agent_end`,
+ * so the parent closes the pane, the process exits, and the job dies with it.
+ * Only the master session may park on a background job.
+ */
+export const CTX_BG_BLOCK_REASON =
+  "ctx_bg is not allowed in a subagent: a turn end closes the pane and kills the job. " +
+  "Run the command in the foreground with a long timeout, or spawn a worker subagent for it.";
+
+const BLOCKED_TOOL_REASONS: Record<string, string> = {
+  ctx_bg: CTX_BG_BLOCK_REASON,
+};
+
+/** Refusal text for a blocked tool call, or undefined when the call is allowed. */
+export function ctxBgBlockReason(
+  toolName: string,
+  isSubagent: boolean,
+): string | undefined {
+  if (!isSubagent) return undefined;
+  return BLOCKED_TOOL_REASONS[toolName];
+}
+
+/** Active tool names with every blocked tool removed. */
+export function filterBlockedTools(toolNames: string[], isSubagent: boolean): string[] {
+  if (!isSubagent) return toolNames;
+  const kept = toolNames.filter((toolName) => !(toolName in BLOCKED_TOOL_REASONS));
+  return kept.length === toolNames.length ? toolNames : kept;
+}
+
 export function parseDeniedTools(rawValue: string | undefined): string[] {
   return (rawValue ?? "")
     .split(",")
@@ -194,6 +227,9 @@ export default function (pi: ExtensionAPI) {
   // Show widget + status bar on session start
   pi.on("session_start", (_event, ctx) => {
     recorder.sessionStart();
+    const active = pi.getActiveTools();
+    const kept = filterBlockedTools(active, Boolean(process.env.PI_SUBAGENT_SESSION));
+    if (kept.length !== active.length) pi.setActiveTools(kept);
     const tools = pi.getAllTools();
     toolNames = tools.map((t) => t.name).sort();
     denied = parseDeniedTools(deniedToolsValue);
@@ -309,6 +345,11 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_call", (event) => {
     recorder.toolCall((event as any).toolCallId, (event as any).toolName);
+    const reason = ctxBgBlockReason(
+      (event as any).toolName,
+      Boolean(process.env.PI_SUBAGENT_SESSION),
+    );
+    if (reason) return { block: true, reason };
   });
 
   pi.on("tool_execution_update", (event) => {
