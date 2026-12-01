@@ -1119,6 +1119,7 @@ const SUBAGENT_BASE_EXTENSIONS = [
   "pi-token-speed",
   "agent-ste",
   "pi-vim",
+  "pi-nocd",
   "shell-wait-guard",
 ] as const;
 
