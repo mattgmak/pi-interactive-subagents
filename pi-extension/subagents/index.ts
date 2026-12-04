@@ -155,7 +155,15 @@ const SubagentParams = Type.Object({
         "Has no effect on which agent runs — use `agent` for that.",
     }),
   ),
-  model: Type.Optional(Type.String({ description: "Model override (overrides agent default)" })),
+  // Restricted by the agent's `model` and `alt_models` frontmatter. An agent
+  // with no `alt_models` accepts no override.
+  model: Type.Optional(
+    Type.String({
+      description:
+        "Model override (overrides agent default). Only accepted when the agent " +
+        "lists it in `alt_models`.",
+    }),
+  ),
   cwd: Type.Optional(
     Type.String({
       description:
@@ -206,6 +214,11 @@ const AGENT_SURFACES: readonly AgentSurface[] = ["pane", "window", "session"];
 
 interface AgentDefaults {
   model?: string;
+  /**
+   * Models a caller may override to. Absent → the `model` value is the only
+   * accepted model, so any `model` argument is rejected.
+   */
+  altModels?: string[];
   tools?: string;
   skills?: string;
   thinking?: string;
@@ -278,6 +291,40 @@ function resolveAgentSurfaces(agentDefs: AgentDefaults | null | undefined): Agen
 /** Map a parsed `surface` target to the policy kind it requires. */
 function surfacePolicyKind(target: SurfaceTarget): AgentSurface {
   return target.kind === "new-session" ? "session" : target.kind;
+}
+
+/** Parse `alt_models`: comma list, optional flow-style brackets. Empty → undefined. */
+function parseAltModels(value: string | undefined): string[] | undefined {
+  if (value == null) return undefined;
+  const list = value
+    .replace(/^\s*\[|\]\s*$/g, "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return list.length > 0 ? [...new Set(list)] : undefined;
+}
+
+/** Models a caller may pass as `model`. Undefined → no restriction. */
+function resolveAgentModels(
+  agentDefs: AgentDefaults | null | undefined,
+): string[] | undefined {
+  if (!agentDefs) return undefined;
+  if (agentDefs.altModels && agentDefs.altModels.length > 0) {
+    return agentDefs.model
+      ? [...new Set([agentDefs.model, ...agentDefs.altModels])]
+      : [...new Set(agentDefs.altModels)];
+  }
+  return agentDefs.model ? [agentDefs.model] : undefined;
+}
+
+/** Rejection text for a disallowed model override, or undefined when allowed. */
+function modelPolicyViolation(
+  agent: string,
+  requested: string,
+  allowed: string[] | undefined,
+): string | undefined {
+  if (allowed === undefined || allowed.includes(requested)) return undefined;
+  return `The "${agent}" agent cannot use model "${requested}". Allowed models: ${allowed.join(", ")}.`;
 }
 
 /** Rejection text for a disallowed spawn surface, or undefined when allowed. */
@@ -426,6 +473,7 @@ function parseAgentDefinition(content: string, fallbackName: string): AgentDefin
     name: getFrontmatterValue(frontmatter, "name") ?? fallbackName,
     description: getFrontmatterValue(frontmatter, "description"),
     model: getFrontmatterValue(frontmatter, "model"),
+    altModels: parseAltModels(getFrontmatterValue(frontmatter, "alt_models")),
     tools: getFrontmatterValue(frontmatter, "tools"),
     systemPromptMode:
       systemPromptMode === "replace"
@@ -1846,8 +1894,11 @@ export const __test__ = {
   parseSurfaceTarget,
   surfaceTargetError,
   resolveAgentSurfaces,
+  parseAltModels,
+  resolveAgentModels,
   surfacePolicyKind,
   surfacePolicyViolation,
+  modelPolicyViolation,
   runningSubagents,
   countLiveSubagents,
   shouldReapSubagent,
@@ -2631,7 +2682,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         }
 
         // The agent's `surfaces` frontmatter limits the placement it may take.
-        const allowedSurfaces = resolveAgentSurfaces(loadAgentDefaults(params.agent));
+        const spawnAgentDefs = loadAgentDefaults(params.agent);
+        const allowedSurfaces = resolveAgentSurfaces(spawnAgentDefs);
         const requestedKind = surfacePolicyKind(surfaceTarget);
         const surfaceViolation = surfacePolicyViolation(
           params.agent,
@@ -2642,6 +2694,21 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return {
             content: [{ type: "text" as const, text: surfaceViolation }],
             details: { error: surfaceViolation },
+          };
+        }
+
+        // The agent's `model`/`alt_models` frontmatter fixes the model it may run.
+        const modelViolation = params.model?.trim()
+          ? modelPolicyViolation(
+              params.agent,
+              params.model.trim(),
+              resolveAgentModels(spawnAgentDefs),
+            )
+          : undefined;
+        if (modelViolation) {
+          return {
+            content: [{ type: "text" as const, text: modelViolation }],
+            details: { error: modelViolation },
           };
         }
 

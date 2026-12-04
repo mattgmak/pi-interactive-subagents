@@ -2566,6 +2566,67 @@ describe("tool registration", () => {
     });
   });
 
+  it("rejects a model override outside alt_models and accepts one listed", async () => {
+    await withIsolatedAgentEnv(async ({ projectAgentsDir }) => {
+      writeAgentFile(
+        projectAgentsDir,
+        "model-locked-agent",
+        ["name: model-locked-agent", "model: ramsay/a", "alt_models: [ramsay/a, ramsay/b]"].join("\n"),
+      );
+      writeAgentFile(
+        projectAgentsDir,
+        "model-fixed-agent",
+        ["name: model-fixed-agent", "model: ramsay/a"].join("\n"),
+      );
+
+      const { api, registeredTools } = createMockExtensionApi();
+      (subagentsModule as any).default(api);
+      const subagentTool = registeredTools.find((tool) => tool.name === "subagent");
+      assert.ok(subagentTool, "expected subagent tool to be registered");
+      const ctx = {
+        sessionManager: {
+          getSessionFile: () => null,
+          getSessionId: () => "id",
+          getSessionDir: () => tmpdir(),
+        },
+        cwd: tmpdir(),
+      } as any;
+
+      const listed = await subagentTool.execute(
+        "call-1",
+        { agent: "model-locked-agent", task: "do it", model: "ramsay/b" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      assert.doesNotMatch(String(listed.details?.error ?? ""), /cannot use model/);
+
+      const unlisted = await subagentTool.execute(
+        "call-2",
+        { agent: "model-locked-agent", task: "do it", model: "ramsay/c" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      assert.equal(
+        unlisted.details?.error,
+        'The "model-locked-agent" agent cannot use model "ramsay/c". Allowed models: ramsay/a, ramsay/b.',
+      );
+
+      const fixed = await subagentTool.execute(
+        "call-3",
+        { agent: "model-fixed-agent", task: "do it", model: "ramsay/b" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      assert.equal(
+        fixed.details?.error,
+        'The "model-fixed-agent" agent cannot use model "ramsay/b". Allowed models: ramsay/a.',
+      );
+    });
+  });
+
   it("accepts both session forms for surfaces: session", async () => {
     await withIsolatedAgentEnv(async ({ projectAgentsDir }) => {
       writeAgentFile(
