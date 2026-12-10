@@ -1445,10 +1445,9 @@ describe("subagent discovery", () => {
       });
       const tools = toolsValueFromParts(parts).split(",");
       assert.ok(tools.includes("bash"), "expected the native bash name to stay");
-      assert.ok(tools.includes("ctx_shell"), "expected ctx_shell next to bash");
       assert.equal(
         toolsValueFromParts(parts),
-        "read,ctx_read,bash,ctx_shell,write,edit,ask_question",
+        "read,ctx_read,bash,write,edit,ask_question",
         "expected each substitute directly after its native name",
       );
     });
@@ -1468,7 +1467,7 @@ describe("subagent discovery", () => {
     });
   });
 
-  it("applySandboxToParts adds only ctx_shell in additive mode with routeShell", async () => {
+  it("applySandboxToParts adds no shell substitute in additive mode with routeShell", async () => {
     await withIsolatedAgentEnv(async ({ globalDir }) => {
       writeLeanCtxExtensionStub(globalDir, { mode: "additive", routeShell: true });
       const parts: string[] = [];
@@ -1478,7 +1477,7 @@ describe("subagent discovery", () => {
           name: "test-echo",
         });
       });
-      assert.equal(toolsValueFromParts(parts), "read,bash,ctx_shell");
+      assert.equal(toolsValueFromParts(parts), "read,bash");
     });
   });
 
@@ -2080,7 +2079,7 @@ describe("subagent-done.ts", () => {
     });
   });
 
-  describe("ctx_bg guard", () => {
+  describe("bg_bash guard", () => {
     function setupToolCallHandler(sessionFile: string | undefined) {
       const handlers: Array<(event: string, handler: (event: any) => any) => void> = [];
       const toolCallHandlers: Array<(event: any) => any> = [];
@@ -2095,7 +2094,7 @@ describe("subagent-done.ts", () => {
         registerTool() {}, registerCommand() {}, registerMessageRenderer() {},
         registerShortcut() {}, sendUserMessage() {}, sendMessage() {},
         getAllTools() { return []; },
-        getActiveTools() { return ["ctx_bg", "ctx_shell", "subagent"]; },
+        getActiveTools() { return ["bg_bash", "bash", "subagent"]; },
         setActiveTools(names: string[]) { setActiveToolsCalls.push(names); },
       } as any;
       const saved = process.env.PI_SUBAGENT_SESSION;
@@ -2113,11 +2112,11 @@ describe("subagent-done.ts", () => {
       };
     }
 
-    it("blocks ctx_bg in a subagent and names the replacement", () => {
+    it("blocks bg_bash in a subagent and names the replacement", () => {
       const dir = createTestDir();
       const { call, restore } = setupToolCallHandler(join(dir, "s.jsonl"));
       try {
-        const result = call("ctx_bg");
+        const result = call("bg_bash");
         assert.equal(result?.block, true);
         assert.equal(result?.reason, CTX_BG_BLOCK_REASON);
         assert.match(result.reason, /foreground with a long timeout/);
@@ -2128,18 +2127,18 @@ describe("subagent-done.ts", () => {
       }
     });
 
-    it("leaves ctx_bg alone without PI_SUBAGENT_SESSION, and leaves other tools alone", () => {
+    it("leaves bg_bash alone without PI_SUBAGENT_SESSION, and leaves other tools alone", () => {
       const dir = createTestDir();
       const { call, restore } = setupToolCallHandler(undefined);
       try {
-        assert.equal(call("ctx_bg"), undefined);
+        assert.equal(call("bg_bash"), undefined);
       } finally {
         restore();
         rmSync(dir, { recursive: true, force: true });
       }
       const sub = setupToolCallHandler(join(dir, "s2.jsonl"));
       try {
-        assert.equal(sub.call("ctx_shell"), undefined);
+        assert.equal(sub.call("bash"), undefined);
         assert.equal(sub.call("subagent"), undefined);
       } finally {
         sub.restore();
@@ -2148,26 +2147,26 @@ describe("subagent-done.ts", () => {
     });
 
     it("ctxBgBlockReason returns undefined for every other tool", () => {
-      assert.equal(ctxBgBlockReason("ctx_shell", true), undefined);
-      assert.equal(ctxBgBlockReason("ctx_bg", false), undefined);
+      assert.equal(ctxBgBlockReason("bash", true), undefined);
+      assert.equal(ctxBgBlockReason("bg_bash", false), undefined);
     });
 
-    it("filterBlockedTools removes ctx_bg only in a subagent", () => {
+    it("filterBlockedTools removes bg_bash only in a subagent", () => {
       assert.deepEqual(
-        filterBlockedTools(["ctx_bg", "ctx_shell"], true),
-        ["ctx_shell"],
+        filterBlockedTools(["bg_bash", "bash"], true),
+        ["bash"],
       );
       assert.deepEqual(
-        filterBlockedTools(["ctx_bg", "ctx_shell"], false),
-        ["ctx_bg", "ctx_shell"],
+        filterBlockedTools(["bg_bash", "bash"], false),
+        ["bg_bash", "bash"],
       );
     });
 
-    it("session_start deactivates ctx_bg in a subagent", () => {
+    it("session_start deactivates bg_bash in a subagent", () => {
       const dir = createTestDir();
       const { start, restore } = setupToolCallHandler(join(dir, "s3.jsonl"));
       try {
-        assert.deepEqual(start(), [["ctx_shell", "subagent"]]);
+        assert.deepEqual(start(), [["bash", "subagent"]]);
       } finally {
         restore();
         rmSync(dir, { recursive: true, force: true });

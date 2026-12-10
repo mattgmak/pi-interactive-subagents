@@ -1188,10 +1188,11 @@ const LEAN_CTX_LOADER_NAME = "pi-lean-ctx";
  * Native builtins pi-lean-ctx can suppress, mapped to the compressed tools it
  * registers in their place. A child `--tools` allowlist names the natives, so a
  * `replace`-mode child would launch without any read/shell tool at all.
+ * The shell entry maps to itself: no extension replaces the native `bash` tool now.
  */
 const LEAN_CTX_TOOL_SUBSTITUTES: Record<string, string> = {
   read: "ctx_read",
-  bash: "ctx_shell",
+  bash: "bash",
   ls: "ctx_ls",
   find: "ctx_find",
   grep: "ctx_grep",

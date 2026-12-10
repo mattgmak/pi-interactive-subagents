@@ -108,16 +108,18 @@ export function findLatestAssistantError(
  * declared tool set at session start and refused again at call time, so a
  * later re-activation cannot slip through.
  *
- * `ctx_bg` ends the turn at once. In a subagent a turn end means `agent_end`,
+ * `bg_bash` ends the turn at once. In a subagent a turn end means `agent_end`,
  * so the parent closes the pane, the process exits, and the job dies with it.
  * Only the master session may park on a background job.
+ *
+ * The exported names keep the `CTX_BG`/`ctxBg` spelling, so existing callers keep working.
  */
 export const CTX_BG_BLOCK_REASON =
-  "ctx_bg is not allowed in a subagent: a turn end closes the pane and kills the job. " +
+  "bg_bash is not allowed in a subagent: a turn end closes the pane and kills the job. " +
   "Run the command in the foreground with a long timeout, or spawn a worker subagent for it.";
 
 const BLOCKED_TOOL_REASONS: Record<string, string> = {
-  ctx_bg: CTX_BG_BLOCK_REASON,
+  bg_bash: CTX_BG_BLOCK_REASON,
 };
 
 /** Refusal text for a blocked tool call, or undefined when the call is allowed. */
