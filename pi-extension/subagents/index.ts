@@ -3,7 +3,7 @@ import { keyHint } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "@sinclair/typebox";
 import { Box, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   readdirSync,
@@ -1151,11 +1151,11 @@ function getProviderExtensionPath(model: string): string | undefined {
 /**
  * Curated extension loaders passed into every restricted subagent sandbox
  * (`--no-extensions` + explicit `-e`). Keeps child stack aligned with the
- * orchestrator (lean-ctx, permissions, providers, web tools) without leaking
+ * orchestrator (blackhole, permissions, providers, web tools) without leaking
  * parent-only extensions (engram, agent-sesh, mcp-nixos, …).
  */
 const SUBAGENT_BASE_EXTENSIONS = [
-  "pi-lean-ctx",
+  "pi-blackhole",
   "pi-permission-system",
   "filter-output",
   "pi-cursor-sdk",
@@ -1180,91 +1180,6 @@ function getCuratedExtensionPath(loaderName: string): string | undefined {
 /** Spawning toolset lives in the pi-interactive-subagents loader (not subagent-done). */
 function getSpawningExtensionPath(): string | undefined {
   return getCuratedExtensionPath("pi-interactive-subagents");
-}
-
-const LEAN_CTX_LOADER_NAME = "pi-lean-ctx";
-
-/**
- * Native builtins pi-lean-ctx can suppress, mapped to the compressed tools it
- * registers in their place. A child `--tools` allowlist names the natives, so a
- * `replace`-mode child would launch without any read/shell tool at all.
- * The shell entry maps to itself: no extension replaces the native `bash` tool now.
- */
-const LEAN_CTX_TOOL_SUBSTITUTES: Record<string, string> = {
-  read: "ctx_read",
-  bash: "bash",
-  ls: "ctx_ls",
-  find: "ctx_find",
-  grep: "ctx_grep",
-};
-
-/** lean-ctx's own truthiness test for `LEAN_CTX_PI_*` flags. */
-function leanCtxEnvFlag(name: string): boolean {
-  const raw = process.env[name]?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-}
-
-/** lean-ctx's per-extension config file, honouring PI_CODING_AGENT_DIR. */
-function leanCtxConfigPath(): string {
-  return join(getAgentConfigDir(), "extensions", LEAN_CTX_LOADER_NAME, "config.json");
-}
-
-/**
- * Native builtins lean-ctx suppresses for the current configuration. Mirrors
- * lean-ctx's own resolution order: env var, then config file, then default.
- * A missing or unreadable config reads as `additive` without routeShell.
- */
-function resolveLeanCtxSuppressedBuiltins(): Set<string> {
-  let fileMode: string | undefined;
-  let fileRouteShell: unknown;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(leanCtxConfigPath(), "utf8"));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const cfg = parsed as { mode?: unknown; routeShell?: unknown };
-      fileMode = typeof cfg.mode === "string" ? cfg.mode : undefined;
-      fileRouteShell = cfg.routeShell;
-    }
-  } catch {
-    // Absent or malformed config: lean-ctx keeps its non-regressive defaults.
-  }
-
-  const mode = (process.env.LEAN_CTX_PI_MODE ?? fileMode ?? "additive").toLowerCase();
-  if (mode === "replace") return new Set(Object.keys(LEAN_CTX_TOOL_SUBSTITUTES));
-
-  const routeShell =
-    process.env.LEAN_CTX_PI_ROUTE_SHELL !== undefined
-      ? leanCtxEnvFlag("LEAN_CTX_PI_ROUTE_SHELL")
-      : fileRouteShell === true;
-  return routeShell ? new Set(["bash"]) : new Set<string>();
-}
-
-/** True when the loadout's `-e` list loads the lean-ctx loader. */
-function hasLeanCtxExtension(extPaths: Set<string>): boolean {
-  for (const extPath of extPaths) {
-    if (basename(dirname(extPath)) === LEAN_CTX_LOADER_NAME) return true;
-  }
-  return false;
-}
-
-/**
- * Append the lean-ctx substitute for every suppressed native builtin in a child
- * `--tools` value. Native names stay, so the allowlist still works without
- * lean-ctx; each substitute lands directly after the name it replaces.
- */
-function expandLeanCtxToolAllowlist(toolAllowlist: string, extPaths: Set<string>): string {
-  if (!hasLeanCtxExtension(extPaths)) return toolAllowlist;
-  const suppressed = resolveLeanCtxSuppressedBuiltins();
-  if (suppressed.size === 0) return toolAllowlist;
-
-  const expanded: string[] = [];
-  for (const tool of toolAllowlist.split(",")) {
-    const trimmed = tool.trim();
-    if (!trimmed) continue;
-    if (!expanded.includes(trimmed)) expanded.push(trimmed);
-    const substitute = suppressed.has(trimmed) ? LEAN_CTX_TOOL_SUBSTITUTES[trimmed] : undefined;
-    if (substitute && !expanded.includes(substitute)) expanded.push(substitute);
-  }
-  return expanded.join(",");
 }
 
 /** All `-e` extension paths for a restricted subagent loadout. */
@@ -1345,9 +1260,8 @@ function applySandboxToParts(
   // was intentionally unrestricted (e.g. a fork clone) and is replayed as-is.
   if (loadout.toolAllowlist) {
     const extPaths = collectSubagentExtensionPaths(loadout);
-    const toolAllowlist = expandLeanCtxToolAllowlist(loadout.toolAllowlist, extPaths);
     parts.push("--no-extensions");
-    parts.push("--tools", shellEscape(toolAllowlist));
+    parts.push("--tools", shellEscape(loadout.toolAllowlist));
 
     for (const extPath of extPaths) {
       parts.push("-e", shellEscape(extPath));
