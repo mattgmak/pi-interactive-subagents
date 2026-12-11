@@ -98,26 +98,6 @@ function toolsValueFromParts(parts: string[]): string {
   return parts[idx + 1].replace(/^'|'$/g, "");
 }
 
-/** Set lean-ctx env vars for one test, then restore them. */
-function withLeanCtxEnv(vars: Record<string, string | undefined>, run: () => void) {
-  const previous: Record<string, string | undefined> = {};
-  for (const name of Object.keys(vars)) previous[name] = process.env[name];
-  for (const [name, value] of Object.entries(vars)) restoreEnvVar(name, value);
-  try {
-    run();
-  } finally {
-    for (const [name, value] of Object.entries(previous)) restoreEnvVar(name, value);
-  }
-}
-
-/** Install a pi-lean-ctx loader stub (and optional config) into an agent dir. */
-function writeLeanCtxExtensionStub(agentDir: string, config?: object) {
-  const extDir = join(agentDir, "extensions", "pi-lean-ctx");
-  mkdirSync(extDir, { recursive: true });
-  writeFileSync(join(extDir, "index.ts"), "export default function () {}\n");
-  if (config) writeFileSync(join(extDir, "config.json"), JSON.stringify(config));
-}
-
 function sandboxLoadout(toolAllowlist: string): SubagentLoadout {
   return {
     agent: "test-echo",
@@ -1389,31 +1369,22 @@ describe("subagent discovery", () => {
   it("applySandboxToParts replays model, identity, and default-deny tool restriction", () => {
     withTempDir((d) => {
       const parts: string[] = [];
-      // Lean-ctx off the loadout path: this test covers replay, not expansion.
-      withLeanCtxEnv(
+      restoreEnvVar("PI_CODING_AGENT_DIR", join(d, "agent-dir"));
+      testApi.applySandboxToParts(
+        parts,
         {
-          LEAN_CTX_PI_MODE: undefined,
-          LEAN_CTX_PI_ROUTE_SHELL: undefined,
-          PI_CODING_AGENT_DIR: join(d, "agent-dir"),
+          agent: "worker",
+          toolAllowlist: "read,write,safe_bash",
+          model: "openrouter/z-ai/glm-5.2",
+          thinking: "medium",
+          systemPromptMode: "append",
+          identity: "You are a worker.",
+          spawnable: ["scout"],
+          autoExit: true,
+          cwd: null,
+          agentDir: null,
         },
-        () => {
-          testApi.applySandboxToParts(
-            parts,
-            {
-              agent: "worker",
-              toolAllowlist: "read,write,safe_bash",
-              model: "openrouter/z-ai/glm-5.2",
-              thinking: "medium",
-              systemPromptMode: "append",
-              identity: "You are a worker.",
-              spawnable: ["scout"],
-              autoExit: true,
-              cwd: null,
-              agentDir: null,
-            },
-            { artifactDir: d, name: "worker" },
-          );
-        },
+        { artifactDir: d, name: "worker" },
       );
       const joined = parts.join(" ");
       // Model with thinking suffix.
@@ -1430,67 +1401,6 @@ describe("subagent discovery", () => {
         parts[toolsIdx + 1].includes("read,write,safe_bash"),
         "expected the tool allowlist as the --tools value",
       );
-    });
-  });
-
-  it("applySandboxToParts adds ctx_* substitutes for natives suppressed in replace mode", async () => {
-    await withIsolatedAgentEnv(async ({ globalDir }) => {
-      writeLeanCtxExtensionStub(globalDir, { mode: "replace" });
-      const parts: string[] = [];
-      withLeanCtxEnv({ LEAN_CTX_PI_MODE: undefined, LEAN_CTX_PI_ROUTE_SHELL: undefined }, () => {
-        testApi.applySandboxToParts(parts, sandboxLoadout("read,bash,write,edit,ask_question"), {
-          artifactDir: globalDir,
-          name: "test-echo",
-        });
-      });
-      const tools = toolsValueFromParts(parts).split(",");
-      assert.ok(tools.includes("bash"), "expected the native bash name to stay");
-      assert.equal(
-        toolsValueFromParts(parts),
-        "read,ctx_read,bash,write,edit,ask_question",
-        "expected each substitute directly after its native name",
-      );
-    });
-  });
-
-  it("applySandboxToParts leaves the allowlist untouched in additive mode", async () => {
-    await withIsolatedAgentEnv(async ({ globalDir }) => {
-      writeLeanCtxExtensionStub(globalDir);
-      const parts: string[] = [];
-      withLeanCtxEnv({ LEAN_CTX_PI_MODE: undefined, LEAN_CTX_PI_ROUTE_SHELL: undefined }, () => {
-        testApi.applySandboxToParts(parts, sandboxLoadout("read,bash"), {
-          artifactDir: globalDir,
-          name: "test-echo",
-        });
-      });
-      assert.equal(toolsValueFromParts(parts), "read,bash");
-    });
-  });
-
-  it("applySandboxToParts adds no shell substitute in additive mode with routeShell", async () => {
-    await withIsolatedAgentEnv(async ({ globalDir }) => {
-      writeLeanCtxExtensionStub(globalDir, { mode: "additive", routeShell: true });
-      const parts: string[] = [];
-      withLeanCtxEnv({ LEAN_CTX_PI_MODE: undefined, LEAN_CTX_PI_ROUTE_SHELL: undefined }, () => {
-        testApi.applySandboxToParts(parts, sandboxLoadout("read,bash"), {
-          artifactDir: globalDir,
-          name: "test-echo",
-        });
-      });
-      assert.equal(toolsValueFromParts(parts), "read,bash");
-    });
-  });
-
-  it("applySandboxToParts never adds ctx_* when pi-lean-ctx is not loaded", async () => {
-    await withIsolatedAgentEnv(async ({ globalDir }) => {
-      const parts: string[] = [];
-      withLeanCtxEnv({ LEAN_CTX_PI_MODE: "replace", LEAN_CTX_PI_ROUTE_SHELL: undefined }, () => {
-        testApi.applySandboxToParts(parts, sandboxLoadout("read,bash"), {
-          artifactDir: globalDir,
-          name: "test-echo",
-        });
-      });
-      assert.equal(toolsValueFromParts(parts), "read,bash");
     });
   });
 
