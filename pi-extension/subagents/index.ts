@@ -1166,7 +1166,7 @@ const SUBAGENT_BASE_EXTENSIONS = [
   "rpiv-todo",
   "pi-token-speed",
   "agent-ste",
-  "pi-vim",
+  "pi-vimify",
   "pi-nocd",
   "shell-wait-guard",
 ] as const;
